@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Семейный диск</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Семейный диск</h1>
+      <nav id="path" aria-label="Путь к папке"></nav>
+      <button id="upload" type="button" hidden>Загрузить файлы</button>
+      <input id="upload-files" type="file" multiple hidden>
+    </header>
+    <p id="status" role="status">Подключаемся…</p>
+    <ul id="files" aria-label="Файлы и папки"></ul>
+  </main>
+</body>
+</html>

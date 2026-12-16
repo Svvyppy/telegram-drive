@@ -1,0 +1,19 @@
+[Unit]
+Description=Family Telegram Mini App
+After=network.target
+
+[Service]
+User=telegram-drive
+SupplementaryGroups=familyshare
+WorkingDirectory=/opt/telegram-drive
+EnvironmentFile=/etc/telegram-drive.env
+ExecStart=/usr/bin/gunicorn --bind 127.0.0.1:8765 --workers 2 --threads 4 'app:create_app()'
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/storage/family
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

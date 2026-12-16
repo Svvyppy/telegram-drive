@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a Telegram Drive release every day
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=yes
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

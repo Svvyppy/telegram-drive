@@ -1,0 +1,12 @@
+[Unit]
+Description=Install the latest Telegram Drive release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/telegram-drive-update.env
+ExecStart=/usr/bin/python3 /usr/local/lib/telegram-drive/update.py
+TimeoutStartSec=5min
+PrivateTmp=yes
+NoNewPrivileges=yes

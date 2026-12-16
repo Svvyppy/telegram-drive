@@ -1,0 +1,14 @@
+[Unit]
+Description=Publish Telegram Drive over HTTPS via ngrok
+Wants=network-online.target telegram-drive.service
+After=network-online.target telegram-drive.service happ-vpn.service
+
+[Service]
+EnvironmentFile=/etc/telegram-drive-ngrok.env
+ExecStart=/usr/bin/env ngrok http http://127.0.0.1:8765 --inspect=false --log=stdout
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
