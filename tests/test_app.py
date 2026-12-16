@@ -87,6 +87,54 @@ class AppTest(unittest.TestCase):
         self.assertEqual(list(self.archive.iterdir()), [])
         self.assertEqual({path.name for path in self.family.iterdir()}, {"other"})
 
+    def test_folder_rename_and_move(self):
+        def command(endpoint, **fields):
+            return self.client.post(f"/api/{endpoint}", json={"drive": "Family", **fields}, headers=auth())
+
+        response = command("mkdir", parts=[], name="Фото")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual((self.family / "Фото").stat().st_mode & 0o2777, 0o2770)
+        self.assertEqual(self.upload().status_code, 201)
+        response = command("move", parts=["фото.jpg"], target=[], name="Лето.jpg")
+        self.assertEqual(response.status_code, 200)
+        response = command("move", parts=["Лето.jpg"], target=["Фото"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((self.family / "Фото" / "Лето.jpg").read_bytes(), b"image")
+        self.assertFalse((self.family / "фото.jpg").exists())
+        self.assertFalse((self.family / "Лето.jpg").exists())
+
+    def test_moves_and_mkdir_are_confined(self):
+        def command(endpoint, **fields):
+            return self.client.post(f"/api/{endpoint}", json={"drive": "Family", **fields}, headers=auth())
+
+        (self.family / "one").mkdir()
+        (self.family / "one" / "inside").mkdir()
+        (self.family / "two").mkdir()
+        self.assertEqual(command("move", parts=["one"], target=[], name="two").status_code, 409)
+        self.assertEqual(command("move", parts=["one"], target=["one", "inside"]).status_code, 422)
+        self.assertEqual(command("mkdir", parts=[], name="../outside").status_code, 400)
+        (self.family / "link").symlink_to(self.archive, target_is_directory=True)
+        self.assertEqual(command("mkdir", parts=["link"], name="outside").status_code, 404)
+        self.assertEqual(command("move", parts=["link"], target=[], name="outside").status_code, 404)
+        self.assertEqual(list(self.archive.iterdir()), [])
+        self.assertTrue((self.family / "one" / "inside").is_dir())
+        self.assertTrue((self.family / "two").is_dir())
+
+    def test_status_and_preview_require_telegram_auth(self):
+        self.assertEqual(self.client.get("/api/status").status_code, 401)
+        status = self.client.get("/api/status", headers=auth()).json
+        self.assertEqual(status["version"], Path("VERSION").read_text().strip())
+        self.assertGreater(status["drives"][0]["total"], 0)
+        self.assertIn("temperature_c", status)
+        self.upload()
+        payload = {"drive": "Family", "parts": ["фото.jpg"]}
+        self.assertEqual(self.client.post("/api/preview", json=payload).status_code, 401)
+        response = self.client.post("/api/preview", json=payload, headers=auth())
+        self.assertEqual((response.status_code, response.mimetype, response.data), (200, "image/jpeg", b"image"))
+        (self.family / "script.svg").write_text("<svg/>")
+        payload["parts"] = ["script.svg"]
+        self.assertEqual(self.client.post("/api/preview", json=payload, headers=auth()).status_code, 415)
+
     def test_zero_byte_files(self):
         self.assertEqual(self.upload(data=b"").status_code, 201)
         self.assertEqual((self.family / "фото.jpg").stat().st_size, 0)

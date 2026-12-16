@@ -9,15 +9,73 @@
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
-  <main>
-    <header>
-      <h1>Семейный диск</h1>
-      <nav id="path" aria-label="Путь к папке"></nav>
-      <button id="upload" type="button" hidden>Загрузить файлы</button>
-      <input id="upload-files" type="file" multiple hidden>
-    </header>
-    <p id="status" role="status">Подключаемся…</p>
-    <ul id="files" aria-label="Файлы и папки"></ul>
-  </main>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">▰</span><strong>Семейный диск</strong></div>
+      <nav class="tabs" aria-label="Разделы">
+        <button id="files-tab" class="selected" type="button" aria-current="page"><span aria-hidden="true">▤</span> Файлы</button>
+        <button id="host-tab" type="button"><span aria-hidden="true">◉</span> Статус Pi</button>
+      </nav>
+      <nav id="storage-links" class="storage-links" aria-label="Хранилища" hidden></nav>
+    </aside>
+    <main>
+      <section id="files-view" aria-labelledby="file-heading">
+        <header class="page-head">
+          <div class="page-title">
+            <h1 id="file-heading">Файлы</h1>
+            <nav id="path" class="breadcrumbs" aria-label="Путь к папке"></nav>
+          </div>
+          <div id="write-actions" class="actions" hidden>
+            <button id="new-folder" class="secondary" type="button"><span aria-hidden="true">＋</span> Папка</button>
+            <button id="upload" class="primary" type="button"><span aria-hidden="true">↑</span> Загрузить</button>
+            <input id="upload-files" type="file" multiple hidden>
+          </div>
+        </header>
+        <div id="file-toolbar" class="toolbar" hidden>
+          <label class="search">
+            <span aria-hidden="true">⌕</span>
+            <input id="search" type="search" placeholder="Поиск в папке" aria-label="Поиск в папке">
+          </label>
+          <label class="select"><select id="sort" aria-label="Сортировка">
+            <option value="name">По имени</option>
+            <option value="newer">Сначала новые</option>
+            <option value="older">Сначала старые</option>
+            <option value="size">По размеру</option>
+          </select></label>
+          <div class="view-switch" role="group" aria-label="Вид">
+            <button id="list-view" type="button" aria-label="Список" aria-pressed="true" title="Список">≡</button>
+            <button id="grid-view" type="button" aria-label="Плитка" aria-pressed="false" title="Плитка">▦</button>
+          </div>
+        </div>
+        <p id="file-status" class="message" role="status">Подключаемся…</p>
+        <ul id="files" class="file-list" aria-label="Файлы и папки"></ul>
+        <footer id="file-count" class="file-count" hidden></footer>
+      </section>
+      <section id="host-view" aria-labelledby="host-heading" hidden>
+        <header class="page-head">
+          <div class="page-title">
+            <h1 id="host-heading">Статус Pi</h1>
+            <p id="host-name" class="muted"></p>
+          </div>
+          <button id="refresh-host" class="secondary" type="button"><span aria-hidden="true">↻</span> Обновить</button>
+        </header>
+        <p id="host-status" class="message" role="status"></p>
+        <div id="host-metrics" class="metrics"></div>
+        <div id="disk-section" hidden>
+          <h2>Хранилища</h2>
+          <div id="host-disks" class="disks"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-shell">
+      <header class="dialog-head">
+        <h2 id="dialog-title"></h2>
+        <form method="dialog"><button class="icon-button" aria-label="Закрыть" type="submit">×</button></form>
+      </header>
+      <div id="dialog-content"></div>
+    </div>
+  </dialog>
 </body>
 </html>
