@@ -11,10 +11,13 @@ const modal = element("dialog");
 const modalContent = element("dialog-content");
 const state = {
   drive: null, drives: [], parts: [], items: [], writable: false,
-  maxUploadBytes: 0, page: "files", grid: false,
+  maxUploadBytes: 0, page: "files", grid: false, filesDirty: false,
+  selecting: false, selected: new Set(), visible: [],
 };
 let navigation = 0;
 let hostRequest = 0;
+let trashRequest = 0;
+const batchLimit = 50;
 let modalRequest = 0;
 let previewUrl;
 const collator = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
@@ -82,19 +85,21 @@ function duration(seconds) {
 
 function changePage(page) {
   state.page = page;
-  const files = page === "files";
-  element("files-view").hidden = !files;
-  element("host-view").hidden = files;
-  for (const [id, active] of [["files-tab", files], ["host-tab", !files]]) {
-    const tab = element(id);
+  for (const section of ["files", "trash", "host"]) {
+    const active = page === section;
+    element(`${section}-view`).hidden = !active;
+    const tab = element(`${section}-tab`);
     tab.classList.toggle("selected", active);
     if (active) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
-  if (files) updateBack();
-  else {
+  if (page === "files") {
+    if (state.filesDirty && state.drive) showFolder(state.drive, state.parts);
+    else updateBack();
+  } else {
     telegram.BackButton.hide();
-    loadHost();
+    if (page === "trash") loadTrash();
+    else loadHost();
   }
 }
 
@@ -161,7 +166,9 @@ function renderFiles() {
   list.classList.toggle("grid", state.grid);
   element("list-view").setAttribute("aria-pressed", String(!state.grid));
   element("grid-view").setAttribute("aria-pressed", String(state.grid));
+  state.visible = items;
   list.replaceChildren(...items.map(fileRow));
+  renderSelection();
   if (!items.length) {
     list.append(node("li", "empty", filter ? "В этой папке ничего не найдено." : "Папка пока пуста."));
   }
@@ -169,10 +176,58 @@ function renderFiles() {
   count.textContent = filter ? `Найдено: ${items.length} из ${state.items.length}` : `Объектов: ${items.length}`;
 }
 
+function renderSelection() {
+  const active = state.writable && state.selecting;
+  const total = state.selected.size;
+  element("selection-bar").hidden = !active;
+  element("select-files").hidden = !state.writable;
+  element("select-files").setAttribute("aria-pressed", String(active));
+  element("select-files").textContent = active ? "Отмена" : "Выбрать";
+  element("selection-count").textContent = `Выбрано: ${total}`;
+  element("select-visible").disabled = total >= batchLimit ||
+    state.visible.every((entry) => state.selected.has(entry.name));
+  element("move-selected").disabled = !total;
+  element("trash-selected").disabled = !total;
+}
+
+function setSelection(active) {
+  state.selecting = active;
+  if (!active) state.selected.clear();
+  renderFiles();
+}
+
+function selectVisible() {
+  for (const entry of state.visible) {
+    if (state.selected.size >= batchLimit) break;
+    state.selected.add(entry.name);
+  }
+  if (state.visible.some((entry) => !state.selected.has(entry.name))) {
+    fileStatus.textContent = `За один раз можно выбрать до ${batchLimit} объектов.`;
+  }
+  renderFiles();
+}
+
 function fileRow(entry) {
   const kind = fileKind(entry);
   const item = node("li", "file-row");
+  const marker = node("span", "selection-marker");
+  marker.setAttribute("aria-hidden", "true");
+  function paintSelection() {
+    const selected = state.selected.has(entry.name);
+    item.classList.toggle("is-selected", selected);
+    marker.textContent = selected ? "✓" : "";
+    open.setAttribute("aria-pressed", String(selected));
+    open.setAttribute("aria-label", `Выбор: ${entry.name}`);
+  }
   const open = button("", () => {
+    if (state.selecting) {
+      if (state.selected.has(entry.name)) state.selected.delete(entry.name);
+      else if (state.selected.size < batchLimit) state.selected.add(entry.name);
+      else fileStatus.textContent = `За один раз можно выбрать до ${batchLimit} объектов.`;
+      paintSelection();
+      renderSelection();
+      return;
+    }
     if (entry.directory) showFolder(state.drive, [...state.parts, entry.name]);
     else if (entry.preview) showPreview(entry);
     else showActions(entry);
@@ -188,7 +243,10 @@ function fileRow(entry) {
   metadata.append(title, subtitle);
   open.append(icon, metadata);
   item.append(open);
-  if (!entry.directory || state.writable) {
+  if (state.selecting) {
+    open.append(marker);
+    paintSelection();
+  } else if (!entry.directory || state.writable) {
     const more = button("⋯", () => showActions(entry), "icon-button more");
     more.setAttribute("aria-label", `Действия: ${entry.name}`);
     item.append(more);
@@ -206,9 +264,11 @@ function setLayout(grid) {
   renderFiles();
 }
 
-async function showFolder(drive, parts, feedback = "") {
+async function showFolder(drive, parts, feedback = "", remaining = []) {
   const current = ++navigation;
-  Object.assign(state, { drive, parts, items: [], writable: false });
+  state.filesDirty = false;
+  Object.assign(state, { drive, parts, items: [], writable: false, selecting: false, selected: new Set() });
+  renderSelection();
   search.value = "";
   element("file-heading").textContent = parts.at(-1) || drive;
   buildPath();
@@ -220,7 +280,8 @@ async function showFolder(drive, parts, feedback = "") {
   try {
     const { items, can_upload, max_upload_bytes } = await api("folder", { drive, parts });
     if (current !== navigation) return;
-    Object.assign(state, { items, writable: can_upload, maxUploadBytes: max_upload_bytes });
+    const selected = new Set(remaining.filter((name) => items.some((entry) => entry.name === name)));
+    Object.assign(state, { items, writable: can_upload, maxUploadBytes: max_upload_bytes, selected, selecting: selected.size > 0 });
     element("write-actions").hidden = !can_upload;
     element("file-toolbar").hidden = false;
     fileStatus.textContent = feedback;
@@ -232,7 +293,8 @@ async function showFolder(drive, parts, feedback = "") {
 
 async function showDrives() {
   const current = ++navigation;
-  Object.assign(state, { drive: null, parts: [], items: [], writable: false });
+  Object.assign(state, { drive: null, parts: [], items: [], writable: false, selecting: false, selected: new Set() });
+  renderSelection();
   element("file-heading").textContent = "Файлы";
   buildPath();
   element("file-toolbar").hidden = true;
@@ -242,9 +304,10 @@ async function showDrives() {
   list.replaceChildren();
   fileStatus.textContent = "Подключаемся…";
   try {
-    const { drives } = await api("drives");
+    const { drives, trash_drives } = await api("drives");
     if (current !== navigation) return;
     state.drives = drives;
+    element("trash-tab").hidden = !trash_drives?.length;
     if (drives.length === 1) return showFolder(drives[0], []);
     buildPath();
     fileStatus.textContent = "";
@@ -294,7 +357,8 @@ function showActions(entry) {
   }
   if (state.writable) {
     actions.append(button("Переименовать", () => showNameForm(entry), "secondary"));
-    actions.append(button("Переместить", () => showMovePicker(entry, location), "secondary"));
+    actions.append(button("Переместить", () => moveSelection([entry.name], location), "secondary"));
+    actions.append(button("В корзину", () => confirmTrash([entry.name], location), "danger"));
   }
   showDialog(entry.name, actions);
 }
@@ -338,39 +402,142 @@ function showNameForm(entry = null) {
   });
 }
 
-async function showMovePicker(entry, origin, destination = []) {
-  const source = [...origin.parts, entry.name];
-  const folderPath = node("p", "muted", [origin.drive, ...destination].join(" / "));
+async function chooseFolder(options, destination = []) {
+  const folderPath = node("p", "muted", [options.drive, ...destination].join(" / "));
   const choices = node("div", "action-list");
   const message = node("p", "message", "Загружаем папки…");
   message.setAttribute("role", "status");
-  const action = button("Переместить сюда", async () => {
+  const action = button(options.action, async () => {
     action.disabled = true;
     try {
-      await api("move", { drive: origin.drive, parts: source, target: destination });
-      if (current === modalRequest) modal.close();
-      showFolder(origin.drive, origin.parts, "Объект перемещён.");
+      await options.submit(destination, current);
     } catch (error) {
       message.textContent = error.message;
       action.disabled = false;
     }
   }, "primary");
   action.disabled = true;
-  const current = showDialog("Куда переместить", folderPath, choices, message, action);
+  const current = showDialog("Выбрать папку", folderPath, choices, message, action);
   try {
-    const { items } = await api("folder", { drive: origin.drive, parts: destination });
+    const { items } = await api("folder", { drive: options.drive, parts: destination });
     if (current !== modalRequest || !modal.open) return;
     if (destination.length) {
-      choices.append(button("↑ На уровень выше", () => showMovePicker(entry, origin, destination.slice(0, -1)), "secondary"));
+      choices.append(button("↑ На уровень выше", () => chooseFolder(options, destination.slice(0, -1)), "secondary"));
     }
-    const folders = items.filter((item) => item.directory && !samePath([...destination, item.name], source));
+    const folders = items.filter((item) => item.directory && !options.isBlocked([...destination, item.name]));
     for (const folder of folders) {
-      choices.append(button(`▰  ${folder.name}`, () => showMovePicker(entry, origin, [...destination, folder.name]), "secondary"));
+      choices.append(button(`▰  ${folder.name}`, () => chooseFolder(options, [...destination, folder.name]), "secondary"));
     }
-    action.disabled = samePath(destination, origin.parts);
+    action.disabled = options.disabled(destination);
     message.textContent = action.disabled ? "Выбери другую папку." : "";
   } catch (error) {
     if (current === modalRequest) message.textContent = error.message;
+  }
+}
+
+function moveSelection(names, origin) {
+  return chooseFolder({
+    drive: origin.drive,
+    action: "Переместить сюда",
+    disabled: (destination) => samePath(origin.parts, destination),
+    isBlocked: (parts) => names.some((name) => samePath(parts, [...origin.parts, name])),
+    submit: (target, current) => runBatch("move", names, origin, current, target),
+  });
+}
+
+function confirmTrash(names, origin) {
+  const message = node("p", "message", names.length === 1
+    ? `«${names[0]}» можно будет восстановить из корзины.`
+    : `Выбрано объектов: ${names.length}. Их можно будет восстановить из корзины.`);
+  const errorLine = node("p", "message");
+  errorLine.setAttribute("role", "status");
+  const action = button("Перенести в корзину", async () => {
+    action.disabled = true;
+    try {
+      await runBatch("trash", names, origin, current);
+    } catch (error) {
+      errorLine.textContent = error.message;
+      action.disabled = false;
+    }
+  }, "danger");
+  const current = showDialog("Перенести в корзину?", message, errorLine, action);
+}
+
+async function runBatch(operation, names, origin, current, target) {
+  const { results } = await api("batch", { ...origin, names, operation, target });
+  const errors = results.filter((result) => !result.ok);
+  const completed = results.length - errors.length;
+  const label = operation === "trash" ? "В корзине" : "Перемещено";
+  const feedback = [`${label}: ${completed} из ${results.length}.`, ...errors.map((result) => `${result.name} — ${result.error}`)];
+  if (current === modalRequest) modal.close();
+  await showFolder(origin.drive, origin.parts, feedback.join("\n"), errors.map((result) => result.name));
+}
+
+function showRestore(entry) {
+  const name = entry.parts.at(-1);
+  const previous = node("p", "muted", [entry.drive, ...entry.parts.slice(0, -1)].join(" / "));
+  const message = node("p", "message");
+  message.setAttribute("role", "status");
+  const action = button("Восстановить в исходную папку", async () => {
+    action.disabled = true;
+    try {
+      await restoreEntry(entry, current);
+    } catch (error) {
+      message.textContent = `${error.message} Можно выбрать другую папку.`;
+      action.disabled = false;
+    }
+  }, "primary");
+  const alternative = button("Выбрать другую папку", () => chooseFolder({
+    drive: entry.drive,
+    action: "Восстановить сюда",
+    disabled: () => false,
+    isBlocked: () => false,
+    submit: (target, current) => restoreEntry(entry, current, target),
+  }), "secondary");
+  const actions = node("div", "action-list");
+  actions.append(action, alternative);
+  const current = showDialog(name, previous, actions, message);
+}
+
+async function restoreEntry(entry, current, target) {
+  await api("restore", { drive: entry.drive, id: entry.id, target });
+  state.filesDirty = true;
+  if (current === modalRequest) modal.close();
+  await loadTrash("Объект восстановлен.");
+}
+
+async function loadTrash(feedback = "") {
+  const current = ++trashRequest;
+  const status = element("trash-status");
+  const entries = element("trash-list");
+  element("refresh-trash").disabled = true;
+  status.textContent = "Загружаем корзину…";
+  entries.replaceChildren();
+  try {
+    const { items, unavailable } = await api("trash");
+    if (current !== trashRequest) return;
+    for (const entry of items) {
+      const row = node("li", "file-row");
+      const action = button("", () => showRestore(entry), "file-main");
+      const name = entry.parts.at(-1);
+      const kind = fileKind({ ...entry, name });
+      const icon = node("span", `file-icon ${kind.style}`, kind.glyph);
+      icon.setAttribute("aria-hidden", "true");
+      const text = node("span", "file-text");
+      text.append(node("span", "file-title", name), node("span", "file-subtitle",
+        [entry.drive, ...entry.parts.slice(0, -1)].join(" / ") + ` · ${dateFormat.format(entry.deleted * 1000)}`));
+      action.setAttribute("aria-label", `Восстановить: ${name}`);
+      action.append(icon, text);
+      row.append(action);
+      entries.append(row);
+    }
+    if (!items.length && !unavailable.length) entries.append(node("li", "empty", "Корзина пуста."));
+    status.textContent = [feedback, unavailable.length ? `Недоступны: ${unavailable.join(", ")}` : ""]
+      .filter(Boolean).join(" ");
+  } catch (error) {
+    if (current === trashRequest) status.textContent = error.message;
+  } finally {
+    if (current === trashRequest) element("refresh-trash").disabled = false;
   }
 }
 
@@ -529,6 +696,12 @@ if (telegram?.initData) {
   });
   element("files-tab").addEventListener("click", () => changePage("files"));
   element("host-tab").addEventListener("click", () => changePage("host"));
+  element("trash-tab").addEventListener("click", () => changePage("trash"));
+  element("refresh-trash").addEventListener("click", () => loadTrash());
+  element("select-files").addEventListener("click", () => setSelection(!state.selecting));
+  element("select-visible").addEventListener("click", selectVisible);
+  element("move-selected").addEventListener("click", () => moveSelection([...state.selected], context()));
+  element("trash-selected").addEventListener("click", () => confirmTrash([...state.selected], context()));
   element("refresh-host").addEventListener("click", loadHost);
   element("new-folder").addEventListener("click", () => showNameForm());
   element("list-view").addEventListener("click", () => setLayout(false));

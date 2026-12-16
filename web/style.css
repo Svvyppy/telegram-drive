@@ -196,3 +196,38 @@ dialog::backdrop { background: #070a0bc9; }
 }
 
 .breadcrumbs:empty { display: none; }
+
+.danger {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 2.75rem; padding: .5rem .85rem;
+  font-weight: 650; color: #ffd1d5; background: #47262d;
+  border: 1px solid #77434d; border-radius: .7rem;
+}
+.danger:hover { background: #58313b; }
+#select-files[aria-pressed="true"], .file-row.is-selected {
+  background: var(--folder-bg); border-color: #427368; color: var(--text);
+}
+.selection-bar {
+  position: sticky; top: .35rem; z-index: 1;
+  display: flex; flex-wrap: wrap; align-items: center; gap: .45rem;
+  margin-bottom: .85rem; padding: .6rem;
+  border: 1px solid var(--border); border-radius: .85rem; background: var(--rail);
+}
+.selection-bar strong { margin-right: auto; padding: .15rem .3rem; }
+.selection-marker {
+  display: grid; place-items: center; flex: 0 0 1.4rem; width: 1.4rem; height: 1.4rem;
+  margin-left: auto; border: 1px solid #62857a; border-radius: .35rem;
+}
+.is-selected .selection-marker { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.grid .selection-marker { position: absolute; right: .6rem; top: .65rem; }
+@media (max-width: 650px) {
+  .tabs { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); z-index: 2; }
+  .tabs button { padding-inline: .25rem; font-size: .86rem; }
+  .tabs button span { width: auto; margin-right: .18rem; }
+  .selection-bar strong { flex-basis: 100%; }
+  .selection-bar button { flex: 1 1 auto; min-height: 2.45rem; padding: .38rem .55rem; font-size: .85rem; }
+}
+@media (prefers-color-scheme: light) {
+  .danger { color: #782536; background: #f7e7e9; border-color: #d3aab1; }
+  .danger:hover { background: #f2dce0; }
+}

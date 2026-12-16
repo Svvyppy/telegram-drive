@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from app import UPLOAD_PREFIX, create_app
+from app import TRASH_DIRECTORY, UPLOAD_PREFIX, create_app
 
 
 TOKEN = "12345:test_token"
@@ -134,6 +134,74 @@ class AppTest(unittest.TestCase):
         (self.family / "script.svg").write_text("<svg/>")
         payload["parts"] = ["script.svg"]
         self.assertEqual(self.client.post("/api/preview", json=payload, headers=auth()).status_code, 415)
+
+    def batch(self, operation, names, **extra):
+        return self.client.post("/api/batch", json={
+            "drive": "Family", "parts": [], "operation": operation, "names": names, **extra,
+        }, headers=auth())
+
+    def trash(self):
+        return self.client.get("/api/trash", headers=auth()).json["items"]
+
+    def restore(self, record, **extra):
+        return self.client.post("/api/restore", json={
+            "drive": record["drive"], "id": record["id"], **extra,
+        }, headers=auth())
+
+    def test_trash_and_restore_file_and_directory(self):
+        folder = self.family / "folder"
+        folder.mkdir()
+        (folder / "nested").write_bytes(b"nested")
+        self.upload()
+        result = self.batch("trash", ["фото.jpg", "folder", "absent"])
+        self.assertEqual([item["ok"] for item in result.json["results"]], [True, True, False])
+        entries = self.trash()
+        self.assertEqual({entry["parts"][0] for entry in entries}, {"фото.jpg", "folder"})
+        self.assertFalse((self.family / "фото.jpg").exists())
+        self.assertFalse(folder.exists())
+        for entry in entries:
+            self.assertEqual(self.restore(entry).status_code, 200)
+        self.assertEqual(self.trash(), [])
+        self.assertEqual((self.family / "фото.jpg").read_bytes(), b"image")
+        self.assertEqual((folder / "nested").read_bytes(), b"nested")
+
+    def test_conflicting_restore_keeps_both_files(self):
+        self.upload(data=b"original")
+        self.batch("trash", ["фото.jpg"])
+        entry = self.trash()[0]
+        self.upload(data=b"replacement")
+        self.assertEqual(self.restore(entry).status_code, 409)
+        self.assertEqual((self.family / "фото.jpg").read_bytes(), b"replacement")
+        self.assertEqual(len(self.trash()), 1)
+        self.assertEqual(self.restore(entry, target=["nonexistent"]).status_code, 404)
+        destination = self.family / "restore"
+        destination.mkdir()
+        self.assertEqual(self.restore(entry, target=["restore"]).status_code, 200)
+        self.assertEqual((destination / "фото.jpg").read_bytes(), b"original")
+
+    def test_bulk_move_does_not_replace_and_reports_each_result(self):
+        other = self.family / "other"
+        other.mkdir()
+        (other / "exists.txt").write_text("keep")
+        self.upload(name="exists.txt", data=b"copy")
+        self.upload(name="works.txt", data=b"move")
+        result = self.batch("move", ["exists.txt", "works.txt"], target=["other"])
+        self.assertEqual([item["ok"] for item in result.json["results"]], [False, True])
+        self.assertEqual((other / "exists.txt").read_text(), "keep")
+        self.assertEqual((self.family / "exists.txt").read_bytes(), b"copy")
+        self.assertEqual((other / "works.txt").read_bytes(), b"move")
+
+    def test_trash_is_unavailable_through_file_routes(self):
+        self.upload()
+        self.batch("trash", ["фото.jpg"])
+        entry = self.trash()[0]
+        hidden = {"drive": "Family", "parts": [TRASH_DIRECTORY, entry["id"], "payload"]}
+        self.assertEqual(self.client.post("/api/ticket", json=hidden, headers=auth()).status_code, 400)
+        self.assertEqual(self.client.get("/api/trash", headers=auth(8)).status_code, 403)
+        tree = self.client.post("/api/folder", json={"drive": "Family", "parts": []}, headers=auth())
+        self.assertEqual(tree.json["items"], [])
+        self.assertEqual(self.batch("move", ["a", "a"], target=[]).status_code, 400)
+        self.assertEqual(self.batch("trash", [".."]).status_code, 400)
 
     def test_zero_byte_files(self):
         self.assertEqual(self.upload(data=b"").status_code, 201)

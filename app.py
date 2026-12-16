@@ -8,7 +8,7 @@ import re
 import stat
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.parse import parse_qsl
 
@@ -18,6 +18,10 @@ from werkzeug.exceptions import HTTPException
 
 
 UPLOAD_PREFIX = ".telegram-drive-upload-"
+TRASH_DIRECTORY = ".telegram-drive-trash"
+TRASH_ID = re.compile(r"[a-f0-9]{32}")
+BATCH_LIMIT = 50
+METADATA_LIMIT = 64 * 1024
 PREVIEW_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp"}
 MAX_PREVIEW_BYTES = 12 * 1024 * 1024
 
@@ -127,14 +131,13 @@ def create_app():
             response.headers["Cache-Control"] = "private, no-store"
         return response
 
-    @app.errorhandler(HTTPException)
-    def http_error(error):
+    def error_message(error):
         messages = {
             400: "Неверный запрос.",
             401: "Открой приложение заново через меню бота в Telegram.",
             403: "Нет доступа.",
             404: "Файл или папка недоступны.",
-            409: "Файл с таким именем уже есть. Переименуй файл и повтори.",
+            409: "Объект с таким именем уже есть в папке назначения.",
             410: "Срок ссылки истёк. Нажми «Скачать» ещё раз.",
             413: f"Файл превышает лимит {max_upload_mib} МиБ.",
             415: "Предпросмотр недоступен для этого файла.",
@@ -142,7 +145,11 @@ def create_app():
             501: "Файловая система не поддерживает перенос без перезаписи.",
             507: "На диске недостаточно места.",
         }
-        return jsonify(error=messages.get(error.code, "Запрос не выполнен.")), error.code
+        return messages.get(error.code, "Запрос не выполнен.")
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        return jsonify(error=error_message(error)), error.code
 
     def telegram_user():
         raw = request.headers.get("Authorization", "").removeprefix("tma ")
@@ -171,7 +178,7 @@ def create_app():
     def authorize_api():
         if request.path.startswith("/api/"):
             user_id = telegram_user()
-            if request.method == "POST" and not 0 < (request.content_length or 0) <= 16 * 1024:
+            if request.method == "POST" and not 0 < (request.content_length or 0) <= METADATA_LIMIT:
                 abort(400)
             if user_id not in allowed:
                 return jsonify(error="Аккаунт пока не добавлен.", user_id=str(user_id)), 403
@@ -187,7 +194,7 @@ def create_app():
             abort(400)
         if any(
             not isinstance(part, str)
-            or part in ("", ".", "..")
+            or part in ("", ".", "..", TRASH_DIRECTORY)
             or part.startswith(UPLOAD_PREFIX)
             or "/" in part
             or re.search(r"[\x00\ud800-\udfff]", part)
@@ -218,6 +225,7 @@ def create_app():
     def validate_new_name(name):
         if (
             not isinstance(name, str) or not name or len(name.encode("utf-8", "surrogatepass")) > 255
+            or name == TRASH_DIRECTORY
             or name.startswith(UPLOAD_PREFIX)
             or name.endswith((".", " "))
             or re.search(r'[<>:"/\\|?*\x00-\x1f\x7f\ud800-\udfff]', name)
@@ -253,7 +261,7 @@ def create_app():
 
     @app.get("/api/drives")
     def drives():
-        return jsonify(drives=list(roots))
+        return jsonify(drives=list(roots), trash_drives=[drive for drive in roots if drive in upload_drives])
 
     @app.post("/api/folder")
     def folder():
@@ -262,7 +270,7 @@ def create_app():
         try:
             with open_entry(drive, parts, directory=True) as fd, os.scandir(fd) as entries:
                 for entry in entries:
-                    if entry.name.startswith(UPLOAD_PREFIX):
+                    if entry.name == TRASH_DIRECTORY or entry.name.startswith(UPLOAD_PREFIX):
                         continue
                     try:
                         info = entry.stat(follow_symlinks=False)
@@ -323,30 +331,211 @@ def create_app():
             write_error(error)
         return jsonify(name=name), 201
 
+    def entry_kind(fd, name):
+        kind = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+        if not (stat.S_ISDIR(kind) or stat.S_ISREG(kind)):
+            abort(404)
+        return stat.S_ISDIR(kind)
+
+    def move_entry(drive, source, target, name):
+        if not source or target[:len(source)] == source:
+            abort(422)
+        if source == [*target, name]:
+            return
+        with (
+            open_entry(drive, source[:-1], directory=True) as source_fd,
+            open_entry(drive, target, directory=True) as target_fd,
+        ):
+            entry_kind(source_fd, source[-1])
+            rename_without_replacing(source_fd, source[-1], target_fd, name)
+
     @app.post("/api/move")
     def move():
         data = request.get_json()
         drive, source = location(data)
         if drive not in upload_drives:
             abort(403)
-        _, target = location({"drive": drive, "parts": data.get("target")})
-        if not source or target[:len(source)] == source:
+        if not source:
             abort(422)
+        _, target = location({"drive": drive, "parts": data.get("target")})
         name = source[-1] if "name" not in data else validate_new_name(data["name"])
-        if source == [*target, name]:
-            return jsonify(name=name)
         try:
-            with (
-                open_entry(drive, source[:-1], directory=True) as source_fd,
-                open_entry(drive, target, directory=True) as target_fd,
-            ):
-                kind = os.stat(source[-1], dir_fd=source_fd, follow_symlinks=False).st_mode
-                if not (stat.S_ISDIR(kind) or stat.S_ISREG(kind)):
-                    abort(404)
-                rename_without_replacing(source_fd, source[-1], target_fd, name)
+            move_entry(drive, source, target, name)
         except OSError as error:
             write_error(error)
         return jsonify(name=name)
+
+    @contextmanager
+    def trash_directory(drive, *, create=False):
+        with open_entry(drive, [], directory=True) as root_fd:
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(TRASH_DIRECTORY, 0o700, dir_fd=root_fd)
+            fd = os.open(TRASH_DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+            try:
+                info = os.fstat(fd)
+                if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    abort(403)
+                yield fd
+            finally:
+                os.close(fd)
+
+    @contextmanager
+    def trash_record(trash_fd, record_id):
+        fd = os.open(record_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=trash_fd)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+
+    def read_record(drive, record_id, record_fd):
+        fd = os.open("metadata.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=record_fd)
+        with os.fdopen(fd, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                abort(404)
+            raw = file.read(METADATA_LIMIT + 1)
+        if len(raw) > METADATA_LIMIT:
+            abort(404)
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            abort(404)
+        _, parts = location({"drive": drive, "parts": data.get("parts")})
+        deleted = data.get("deleted")
+        if not parts or type(deleted) is not int:
+            abort(404)
+        info = os.stat("payload", dir_fd=record_fd, follow_symlinks=False)
+        directory = entry_kind(record_fd, "payload")
+        return {
+            "id": record_id,
+            "drive": drive,
+            "parts": parts,
+            "deleted": deleted,
+            "directory": directory,
+            "size": None if directory else info.st_size,
+        }
+
+    def trash_entry(drive, source):
+        with (
+            open_entry(drive, source[:-1], directory=True) as source_fd,
+            trash_directory(drive, create=True) as trash_fd,
+        ):
+            entry_kind(source_fd, source[-1])
+            record_id = uuid.uuid4().hex
+            os.mkdir(record_id, 0o700, dir_fd=trash_fd)
+            try:
+                with trash_record(trash_fd, record_id) as record_fd:
+                    metadata = os.open(
+                        "metadata.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                        0o600, dir_fd=record_fd,
+                    )
+                    try:
+                        with os.fdopen(metadata, "w", encoding="utf-8") as file:
+                            json.dump({"parts": source, "deleted": int(time.time())}, file, ensure_ascii=False)
+                            file.flush()
+                            os.fsync(file.fileno())
+                        os.fsync(record_fd)
+                        os.fsync(trash_fd)
+                        rename_without_replacing(source_fd, source[-1], record_fd, "payload")
+                    except OSError:
+                        with suppress(OSError):
+                            os.unlink("metadata.json", dir_fd=record_fd)
+                        raise
+            except OSError:
+                with suppress(OSError):
+                    os.rmdir(record_id, dir_fd=trash_fd)
+                raise
+
+    @app.post("/api/batch")
+    def batch():
+        data = request.get_json()
+        drive, parts = location(data)
+        if drive not in upload_drives:
+            abort(403)
+        names = data.get("names")
+        operation = data.get("operation")
+        if not isinstance(names, list) or not 1 <= len(names) <= BATCH_LIMIT:
+            abort(400)
+        for name in names:
+            location({"drive": drive, "parts": [*parts, name]})
+        if len(set(names)) != len(names) or operation not in ("move", "trash"):
+            abort(400)
+        if operation == "move":
+            _, target = location({"drive": drive, "parts": data.get("target")})
+        results = []
+        for name in names:
+            source = [*parts, name]
+            try:
+                try:
+                    if operation == "move":
+                        move_entry(drive, source, target, name)
+                    else:
+                        trash_entry(drive, source)
+                except OSError as error:
+                    write_error(error)
+            except HTTPException as error:
+                results.append({"name": name, "ok": False, "error": error_message(error)})
+            except OSError:
+                app.logger.exception("File operation failed")
+                results.append({"name": name, "ok": False, "error": "Ошибка файловой системы."})
+            else:
+                results.append({"name": name, "ok": True})
+        return jsonify(results=results)
+
+    @app.get("/api/trash")
+    def list_trash():
+        records = []
+        unavailable = []
+        for drive in roots:
+            if drive not in upload_drives:
+                continue
+            try:
+                with trash_directory(drive) as fd:
+                    for record_id in os.listdir(fd):
+                        if not TRASH_ID.fullmatch(record_id):
+                            continue
+                        try:
+                            with trash_record(fd, record_id) as record_fd:
+                                records.append(read_record(drive, record_id, record_fd))
+                        except (OSError, ValueError, RecursionError, HTTPException):
+                            continue
+            except (OSError, HTTPException) as error:
+                if isinstance(error, FileNotFoundError) and roots[drive].is_dir():
+                    continue
+                unavailable.append(drive)
+        records.sort(key=lambda item: (-item["deleted"], item["id"]))
+        return jsonify(items=records, unavailable=unavailable)
+
+    @app.post("/api/restore")
+    def restore():
+        data = request.get_json()
+        if not isinstance(data, dict):
+            abort(400)
+        drive, _ = location({"drive": data.get("drive"), "parts": []})
+        if drive not in upload_drives:
+            abort(403)
+        record_id = data.get("id")
+        if not isinstance(record_id, str) or not TRASH_ID.fullmatch(record_id):
+            abort(400)
+        try:
+            with trash_directory(drive) as trash_fd:
+                with trash_record(trash_fd, record_id) as record_fd:
+                    try:
+                        record = read_record(drive, record_id, record_fd)
+                    except (ValueError, RecursionError):
+                        abort(404)
+                    original = record["parts"]
+                    target = original[:-1] if "target" not in data else location(
+                        {"drive": drive, "parts": data["target"]},
+                    )[1]
+                    with open_entry(drive, target, directory=True) as target_fd:
+                        rename_without_replacing(record_fd, "payload", target_fd, original[-1])
+                    with suppress(OSError):
+                        os.unlink("metadata.json", dir_fd=record_fd)
+                with suppress(OSError):
+                    os.rmdir(record_id, dir_fd=trash_fd)
+        except OSError as error:
+            write_error(error)
+        return jsonify(name=original[-1])
 
     @app.post("/api/preview")
     def preview():

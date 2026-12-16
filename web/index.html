@@ -14,6 +14,7 @@
       <div class="brand"><span class="brand-mark" aria-hidden="true">▰</span><strong>Семейный диск</strong></div>
       <nav class="tabs" aria-label="Разделы">
         <button id="files-tab" class="selected" type="button" aria-current="page"><span aria-hidden="true">▤</span> Файлы</button>
+        <button id="trash-tab" type="button" hidden><span aria-hidden="true">▱</span> Корзина</button>
         <button id="host-tab" type="button"><span aria-hidden="true">◉</span> Статус Pi</button>
       </nav>
       <nav id="storage-links" class="storage-links" aria-label="Хранилища" hidden></nav>
@@ -42,14 +43,29 @@
             <option value="older">Сначала старые</option>
             <option value="size">По размеру</option>
           </select></label>
+          <button id="select-files" class="secondary" type="button" aria-pressed="false" hidden>Выбрать</button>
           <div class="view-switch" role="group" aria-label="Вид">
             <button id="list-view" type="button" aria-label="Список" aria-pressed="true" title="Список">≡</button>
             <button id="grid-view" type="button" aria-label="Плитка" aria-pressed="false" title="Плитка">▦</button>
           </div>
         </div>
+        <div id="selection-bar" class="selection-bar" hidden>
+          <strong id="selection-count" aria-live="polite"></strong>
+          <button id="select-visible" class="secondary" type="button">Выбрать видимые</button>
+          <button id="move-selected" class="secondary" type="button">Переместить</button>
+          <button id="trash-selected" class="danger" type="button">В корзину</button>
+        </div>
         <p id="file-status" class="message" role="status">Подключаемся…</p>
         <ul id="files" class="file-list" aria-label="Файлы и папки"></ul>
         <footer id="file-count" class="file-count" hidden></footer>
+      </section>
+      <section id="trash-view" aria-labelledby="trash-heading" hidden>
+        <header class="page-head">
+          <div class="page-title"><h1 id="trash-heading">Корзина</h1></div>
+          <button id="refresh-trash" class="secondary" type="button"><span aria-hidden="true">↻</span> Обновить</button>
+        </header>
+        <p id="trash-status" class="message" role="status"></p>
+        <ul id="trash-list" class="file-list" aria-label="Объекты в корзине"></ul>
       </section>
       <section id="host-view" aria-labelledby="host-heading" hidden>
         <header class="page-head">
